@@ -19,13 +19,24 @@ local function has_lang(list)
 	return false
 end
 
--- Neovim filetypes whose ast-grep language has another name.
-M.filetype_langs = {
+local function has_config(list)
+	for _, arg in ipairs(list) do
+		if arg == '-c' or arg == '--config' or arg:match('^%-%-config=') or arg:match('^%-c.') then
+			return true
+		end
+	end
+	return false
+end
+
+-- Neovim filetypes whose ast-grep language has another name. The extension's
+-- `ast_grep.filetype_langs` option is merged over these.
+M.default_filetype_langs = {
 	javascriptreact = 'javascript',
 	sh = 'bash',
 	typescriptreact = 'tsx',
 	zsh = 'bash',
 }
+M.filetype_langs = vim.deepcopy(M.default_filetype_langs)
 
 -- Resolve `opts.lang`: a string is used as is, `true` takes the filetype of
 -- `opts.bufnr` (or the current buffer), or `opts.fallback_lang` when it has
@@ -62,6 +73,77 @@ function M.extract_lang(list)
 	return lang, rest
 end
 
+-- Expand ~ and environment variables in a libraryPath (a path, or a table
+-- of target triple -> path).
+local function expand_paths(value)
+	if type(value) == 'string' then return vim.fn.expand(value) end
+	if type(value) == 'table' then
+		local out = {}
+		for key, item in pairs(value) do out[key] = expand_paths(item) end
+		return out
+	end
+	return value
+end
+
+-- Config files already checked with ast-grep, by path: true, or the error.
+local checked = {}
+
+-- Ask ast-grep once whether a config file is usable (an empty search over
+-- stdin), so a mistake shows ast-grep's message instead of empty results.
+function M.check_config(path, command, extra)
+	if checked[path] == nil then
+		local ok, result = pcall(function()
+			local probe = { command or M.default_command, 'run', '--config', path, '--lang', 'lua', '--pattern', 'x', '--stdin' }
+			return vim.system(vim.list_extend(probe, extra or {}), { stdin = '', text = true }):wait(5000)
+		end)
+		if not ok or result.code == 0 or result.code == 1 then
+			checked[path] = true
+		else
+			checked[path] = vim.trim(result.stderr or ''):gsub('\n.*', '')
+			vim.notify(('editable-telescope: ast-grep rejected the sgconfig (%s): %s'):format(path, checked[path]),
+				vim.log.levels.ERROR)
+		end
+	end
+	return checked[path] == true, checked[path] ~= true and checked[path] or nil
+end
+
+-- Arguments for `opts.sgconfig`, the ast-grep project configuration
+-- (https://ast-grep.github.io/reference/sgconfig.html):
+--   nil      ast-grep finds the project's own sgconfig.yml, as usual
+--   false    no configuration
+--   string   path to an sgconfig.yml
+--   table    its contents (languageGlobs, customLanguages, ...); written as
+--            JSON (valid YAML) to Neovim's cache directory, one file per
+--            distinct content. Custom languages listed here are loaded with
+--            --custom-languages allow: they come from your own config.
+--   function(root) returning any of the above, for per-project settings.
+function M.config_args(sgconfig, root, command)
+	if type(sgconfig) == 'function' then sgconfig = sgconfig(root) end
+	if sgconfig == nil or sgconfig == false then return {} end
+	if type(sgconfig) == 'string' then return { '--config', vim.fn.expand(sgconfig) } end
+
+	local data = {}
+	for key, value in pairs(sgconfig) do
+		-- An empty Lua table would be written as a JSON list.
+		if type(value) ~= 'table' or next(value) ~= nil then data[key] = vim.deepcopy(value) end
+	end
+	for _, language in pairs(data.customLanguages or {}) do
+		if language.libraryPath then language.libraryPath = expand_paths(language.libraryPath) end
+	end
+	local json = vim.json.encode(data)
+	local dir = vim.fn.stdpath('cache') .. '/editable-telescope'
+	local path = ('%s/sgconfig-%s.json'):format(dir, vim.fn.sha256(json):sub(1, 16))
+	if not vim.uv.fs_stat(path) then
+		vim.fn.mkdir(dir, 'p')
+		local file = assert(io.open(path, 'w'))
+		file:write(json)
+		file:close()
+	end
+	local allow = data.customLanguages and { '--custom-languages', 'allow' } or {}
+	M.check_config(path, command, allow)
+	return vim.list_extend({ '--config', path }, allow)
+end
+
 -- The command without the pattern: `<command> run --json=stream [flags]`, or
 -- `<command> scan ...` when `opts.rule` is set. `opts.lang` must already be
 -- resolved to a string (see `resolve_lang`). A language in the edited
@@ -78,6 +160,10 @@ function M.build(opts, edited)
 
 	local lang = type(opts.lang) == 'string' and opts.lang or nil
 	local command = { opts.command or M.default_command, opts.rule and 'scan' or 'run', '--json=stream' }
+	-- A --config typed in the flags replaces the configured one.
+	if not has_config(edited) and not has_config(additional) then
+		vim.list_extend(command, M.config_args(opts.sgconfig, opts.cwd, opts.command))
+	end
 	if opts.hidden then
 		vim.list_extend(command, { '--no-ignore', 'hidden' })
 	end

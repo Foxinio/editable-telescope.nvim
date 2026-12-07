@@ -114,9 +114,67 @@ Edited flags (`<C-a>`) are appended last, so `--strictness relaxed`,
 `--globs '!tests/**'` or `--selector call_expression` work as expected. A language
 given there (`-l rust`, `--lang=rust`) replaces the `lang` option.
 
+### ast-grep configuration
+
+ast-grep's project configuration ([sgconfig.yml](https://ast-grep.github.io/reference/sgconfig.html))
+can live in your Neovim config instead, under `extensions.editable.ast_grep`:
+
+```lua
+editable = {
+  ast_grep = {
+    sgconfig = {
+      -- Which files each language parses, beyond the built-in extensions.
+      languageGlobs = {
+        cpp = { '*.h', '*.ipp' },   -- headers as C++, not C
+        lua = { '*.nvimrc' },
+        tsx = { '*.ts' },
+      },
+      -- Extra tree-sitter parsers (compiled libraries).
+      customLanguages = {
+        verilog = {
+          libraryPath = '~/.local/share/parsers/verilog.so',
+          extensions = { 'v', 'sv' },
+        },
+      },
+    },
+    -- Neovim filetype -> ast-grep language, used by `lang = true`.
+    filetype_langs = { c = 'cpp' },
+  },
+}
+```
+
+- **`sgconfig`** takes the same keys as sgconfig.yml (`languageGlobs`,
+  `customLanguages`, `languageInjections`, …) as a Lua table. It is written as
+  JSON to Neovim's cache directory (one file per distinct content) and passed to
+  every `ast_grep` search with `--config`, including the rule-based presets.
+  - A **string** is used as the path to an existing sgconfig.yml.
+  - A **`function(root)`** is called with the search root and returns any of
+    these, for per-project settings.
+  - **`false`** uses no configuration.
+  - **`nil`** (the default) keeps ast-grep's own behaviour: it finds the
+    project's sgconfig.yml. Any other value replaces that file, since ast-grep
+    reads only one configuration.
+- **Paths:** `~` and environment variables in `libraryPath` are expanded. Use
+  absolute paths elsewhere (for example `ruleDirs`), because the generated file
+  does not live in your project.
+- **Custom languages** listed in this table are loaded with
+  `--custom-languages allow`, since they come from your own config. ast-grep
+  otherwise refuses to load native parsers. A path or a project's sgconfig.yml
+  does not get this permission.
+- **Checking:** the first time a configuration is used, it is checked with
+  ast-grep. If ast-grep rejects it (an unknown language, a parser that does not
+  load), you get ast-grep's message instead of a picker that finds nothing.
+- **Overrides:** a single call can override the setting with
+  `ast_grep({ sgconfig = … })` or `sgconfig = false`; presets can set it in
+  their `opts`. A `--config` typed with `<C-a>` replaces it for that search.
+- **`filetype_langs`** is merged over the built-in mapping (`typescriptreact` →
+  `tsx`, `sh`/`zsh` → `bash`, …). It decides the language for `lang = true` and
+  for language presets. Pair it with `languageGlobs` when you remap extensions,
+  so that searches from such a buffer use the same language as the files.
+
 The command building and JSON parsing live in `require('editable-telescope.ast_grep')`
-(`build`, `with_pattern`, `parse`, `entry_maker`, `resolve_lang`) for use in
-your own pickers.
+(`build`, `with_pattern`, `parse`, `entry_maker`, `resolve_lang`, `config_args`)
+for use in your own pickers.
 
 ## Presets
 
