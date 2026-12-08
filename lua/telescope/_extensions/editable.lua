@@ -25,6 +25,13 @@ local config = {
 	presets = {},
 	-- Options for the preset window; `theme` is a Telescope theme name or false.
 	presets_picker = {},
+	ast_grep = {
+		-- ast-grep's project configuration (sgconfig.yml): a table, a path, a
+		-- function(root), or false; nil lets ast-grep find the project's own.
+		sgconfig = nil,
+		-- Neovim filetype -> ast-grep language, for `lang = true`.
+		filetype_langs = {},
+	},
 }
 local queries = {}
 
@@ -221,7 +228,7 @@ local function ast_grep(opts)
 	end
 	editable_picker({
 		query_key = 'ast_grep',
-		picker_opts = opts,
+		picker_opts = vim.tbl_extend('keep', opts, { sgconfig = config.ast_grep.sgconfig }),
 		presets = builtin_presets('ast_grep', opts),
 		cmd_args_prompt = 'ast-grep flags: ',
 		parse_cmd_args = args.split,
@@ -277,6 +284,10 @@ return telescope.register_extension({
 		config = vim.tbl_deep_extend('force', config, ext_config)
 		-- Lists are replaced, not merged by index.
 		if (ext_config or {}).presets then config.presets = ext_config.presets end
+		-- The sgconfig is replaced as a whole, not merged with an earlier one.
+		if ext_config and ext_config.ast_grep then config.ast_grep.sgconfig = ext_config.ast_grep.sgconfig end
+		ast_grep_util.filetype_langs = vim.tbl_extend('force', ast_grep_util.default_filetype_langs,
+			config.ast_grep.filetype_langs or {})
 		local user = (ext_config or {}).mappings or {}
 		if user.edit_args == nil and user.edit_grep_args ~= nil then
 			config.mappings.edit_args = user.edit_grep_args
