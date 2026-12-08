@@ -76,7 +76,7 @@ end
 -- Expand ~ and environment variables in a libraryPath (a path, or a table
 -- of target triple -> path).
 local function expand_paths(value)
-	if type(value) == 'string' then return vim.fn.expand(value) end
+	if type(value) == 'string' then return vim.fs.normalize(value) end
 	if type(value) == 'table' then
 		local out = {}
 		for key, item in pairs(value) do out[key] = expand_paths(item) end
@@ -107,20 +107,44 @@ function M.check_config(path, command, extra)
 	return checked[path] == true, checked[path] ~= true and checked[path] or nil
 end
 
+-- Write configuration text to Neovim's cache directory, one file per
+-- distinct content, and return the arguments that make ast-grep use it.
+local function config_file(content, extension, allow_custom, command)
+	local dir = vim.fn.stdpath('cache') .. '/editable-telescope'
+	local path = ('%s/sgconfig-%s.%s'):format(dir, vim.fn.sha256(content):sub(1, 16), extension)
+	if not vim.uv.fs_stat(path) then
+		vim.fn.mkdir(dir, 'p')
+		local file = assert(io.open(path, 'w'))
+		file:write(content)
+		file:close()
+	end
+	local allow = allow_custom and { '--custom-languages', 'allow' } or {}
+	M.check_config(path, command, allow)
+	return vim.list_extend({ '--config', path }, allow)
+end
+
 -- Arguments for `opts.sgconfig`, the ast-grep project configuration
 -- (https://ast-grep.github.io/reference/sgconfig.html):
 --   nil      ast-grep finds the project's own sgconfig.yml, as usual
 --   false    no configuration
---   string   path to an sgconfig.yml
---   table    its contents (languageGlobs, customLanguages, ...); written as
---            JSON (valid YAML) to Neovim's cache directory, one file per
---            distinct content. Custom languages listed here are loaded with
---            --custom-languages allow: they come from your own config.
+--   string   YAML text, written as is and read by ast-grep itself; a single
+--            line naming an existing file is used as the path to it instead
+--   table    its contents as Lua (languageGlobs, customLanguages, ...);
+--            written as JSON, which is valid YAML
 --   function(root) returning any of the above, for per-project settings.
+-- Generated files go to Neovim's cache directory, one per distinct content.
+-- Custom languages in YAML text or a table are loaded with
+-- --custom-languages allow: they come from your own config.
 function M.config_args(sgconfig, root, command)
 	if type(sgconfig) == 'function' then sgconfig = sgconfig(root) end
 	if sgconfig == nil or sgconfig == false then return {} end
-	if type(sgconfig) == 'string' then return { '--config', vim.fn.expand(sgconfig) } end
+	if type(sgconfig) == 'string' then
+		-- vim.fs.normalize expands ~ and $VARS only (vim.fn.expand would also
+		-- read # and % in YAML as Vim's file name specials).
+		local path = not sgconfig:find('\n') and vim.fs.normalize(sgconfig)
+		if path and vim.uv.fs_stat(path) then return { '--config', path } end
+		return config_file(sgconfig, 'yml', sgconfig:find('%f[%w]customLanguages%s*:') ~= nil, command)
+	end
 
 	local data = {}
 	for key, value in pairs(sgconfig) do
@@ -130,18 +154,7 @@ function M.config_args(sgconfig, root, command)
 	for _, language in pairs(data.customLanguages or {}) do
 		if language.libraryPath then language.libraryPath = expand_paths(language.libraryPath) end
 	end
-	local json = vim.json.encode(data)
-	local dir = vim.fn.stdpath('cache') .. '/editable-telescope'
-	local path = ('%s/sgconfig-%s.json'):format(dir, vim.fn.sha256(json):sub(1, 16))
-	if not vim.uv.fs_stat(path) then
-		vim.fn.mkdir(dir, 'p')
-		local file = assert(io.open(path, 'w'))
-		file:write(json)
-		file:close()
-	end
-	local allow = data.customLanguages and { '--custom-languages', 'allow' } or {}
-	M.check_config(path, command, allow)
-	return vim.list_extend({ '--config', path }, allow)
+	return config_file(vim.json.encode(data), 'json', data.customLanguages ~= nil, command)
 end
 
 -- The command without the pattern: `<command> run --json=stream [flags]`, or

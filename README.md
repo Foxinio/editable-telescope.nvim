@@ -143,27 +143,43 @@ editable = {
 }
 ```
 
-- **`sgconfig`** takes the same keys as sgconfig.yml (`languageGlobs`,
-  `customLanguages`, `languageInjections`, …) as a Lua table. It is written as
-  JSON to Neovim's cache directory (one file per distinct content) and passed to
-  every `ast_grep` search with `--config`, including the rule-based presets.
-  - A **string** is used as the path to an existing sgconfig.yml.
+The same configuration can be written as YAML text instead:
+
+```lua
+sgconfig = [[
+languageGlobs:
+  cpp: ["*.h", "*.ipp"]
+  lua: ["*.nvimrc"]
+]],
+```
+
+- **`sgconfig`** is passed to every `ast_grep` search with `--config`,
+  including the rule-based presets. Generated files go to Neovim's cache
+  directory, one per distinct content.
+  - A **Lua table** takes the same keys as sgconfig.yml (`languageGlobs`,
+    `customLanguages`, `languageInjections`, …). It is written as JSON, which is
+    valid YAML.
+  - A **YAML string** is written as is and read by ast-grep itself, so any
+    YAML that ast-grep accepts works. A single line that names an existing file
+    is used as the path to that sgconfig.yml instead.
   - A **`function(root)`** is called with the search root and returns any of
     these, for per-project settings.
   - **`false`** uses no configuration.
   - **`nil`** (the default) keeps ast-grep's own behaviour: it finds the
     project's sgconfig.yml. Any other value replaces that file, since ast-grep
     reads only one configuration.
-- **Paths:** `~` and environment variables in `libraryPath` are expanded. Use
-  absolute paths elsewhere (for example `ruleDirs`), because the generated file
-  does not live in your project.
-- **Custom languages** listed in this table are loaded with
+- **Paths:** in the Lua table form, `~` and environment variables in
+  `libraryPath` are expanded. YAML text is not changed, so write full paths
+  there. Use absolute paths for other keys too (for example `ruleDirs`),
+  because the generated file does not live in your project.
+- **Custom languages** in the table or YAML text are loaded with
   `--custom-languages allow`, since they come from your own config. ast-grep
   otherwise refuses to load native parsers. A path or a project's sgconfig.yml
   does not get this permission.
 - **Checking:** the first time a configuration is used, it is checked with
   ast-grep. If ast-grep rejects it (an unknown language, a parser that does not
-  load), you get ast-grep's message instead of a picker that finds nothing.
+  load, broken YAML, a mistyped path), you get ast-grep's message instead of a
+  picker that finds nothing.
 - **Overrides:** a single call can override the setting with
   `ast_grep({ sgconfig = … })` or `sgconfig = false`; presets can set it in
   their `opts`. A `--config` typed with `<C-a>` replaces it for that search.

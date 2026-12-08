@@ -11,8 +11,11 @@ vim.notify = function(message, level) notifications[#notifications + 1] = { mess
 -- Forms of the option.
 assert(vim.deep_equal(ast_grep.config_args(nil, '/x'), {}))
 assert(vim.deep_equal(ast_grep.config_args(false, '/x'), {}))
-assert(vim.deep_equal(ast_grep.config_args('~/project/sgconfig.yml', '/x'),
-  { '--config', vim.fn.expand('~') .. '/project/sgconfig.yml' }))
+-- A single line naming an existing file is a path (with ~ expanded).
+local home_config = vim.fn.expand('~') .. '/.editable-telescope-test-sgconfig.yml'
+vim.fn.writefile({ 'languageGlobs:', '  lua: ["*.foo"]' }, home_config)
+assert(vim.deep_equal(ast_grep.config_args('~/.editable-telescope-test-sgconfig.yml', '/x'), { '--config', home_config }))
+vim.fn.delete(home_config)
 local seen_root
 assert(vim.deep_equal(ast_grep.config_args(function(root) seen_root = root return false end, '/some/root'), {}))
 assert(seen_root == '/some/root')
@@ -46,6 +49,27 @@ assert(languages.two.libraryPath['x86_64-unknown-linux-gnu'] == vim.env.HOME .. 
 -- (the parsers do not exist: that is reported, see below)
 notifications = {}
 
+-- YAML text is written as is (no parsing), one file per content.
+local yaml = [[
+# headers are C++
+languageGlobs:
+  cpp: ["*.h"]
+  lua:
+    - "*.foo"
+]]
+local yaml_args = ast_grep.config_args(yaml, '/x')
+assert(#yaml_args == 2 and yaml_args[2]:match('%.yml$'), vim.inspect(yaml_args))
+assert(table.concat(vim.fn.readfile(yaml_args[2]), '\n') .. '\n' == yaml, 'YAML changed')
+assert(ast_grep.config_args(yaml, '/x')[2] == yaml_args[2])
+-- A single line that is not a file is YAML too.
+local one_line = ast_grep.config_args('languageGlobs: {lua: ["*.foo"]}', '/x')
+assert(one_line[2]:match('%.yml$') and vim.fn.readfile(one_line[2])[1] == 'languageGlobs: {lua: ["*.foo"]}')
+-- customLanguages in YAML text also get --custom-languages allow.
+local yaml_custom = ast_grep.config_args('customLanguages:\n  x:\n    libraryPath: /nonexistent/x.so\n    extensions: [x]\n', '/x')
+assert(yaml_custom[3] == '--custom-languages' and yaml_custom[4] == 'allow', vim.inspect(yaml_custom))
+assert(#ast_grep.config_args('# customLanguages are not used here\nlanguageGlobs: {lua: ["*.foo"]}\n', '/x') == 2)
+notifications = {}
+
 -- build() adds the config, unless --config is given in the flags.
 local command = ast_grep.build({ sgconfig = config }, {})
 assert(command[4] == '--config' and command[5] == path, vim.inspect(command))
@@ -73,6 +97,13 @@ ast_grep.config_args({
 }, '/x')
 assert(#notifications == 1 and notifications[1].message:find('custom language', 1, true), vim.inspect(notifications))
 notifications = {}
+-- Broken YAML text, and a mistyped path (a single line that is no file), are reported too.
+ast_grep.config_args('languageGlobs:\n  lua: [unclosed\n', '/x')
+assert(#notifications == 1 and notifications[1].message:find('ast-grep rejected', 1, true), vim.inspect(notifications))
+notifications = {}
+ast_grep.config_args('~/no/such/sgconfig.yml', '/x')
+assert(#notifications == 1, vim.inspect(notifications))
+notifications = {}
 
 -- Real searches: code.foo holds Lua code; languageGlobs makes ast-grep parse it.
 local root = vim.fn.tempname()
@@ -99,6 +130,10 @@ end
 local globs = { ast_grep = { sgconfig = { languageGlobs = { lua = { '*.foo' } } } } }
 assert(vim.deep_equal(search({}), { 'real.lua' }))
 assert(vim.deep_equal(search(globs), { 'code.foo', 'real.lua' }), vim.inspect(search(globs)))
+-- The same configuration as YAML text.
+local yaml_globs = { ast_grep = { sgconfig = 'languageGlobs:\n  lua:\n    - "*.foo"\n' } }
+assert(vim.deep_equal(search(yaml_globs), { 'code.foo', 'real.lua' }), vim.inspect(search(yaml_globs)))
+assert(vim.deep_equal(search({}, { sgconfig = 'languageGlobs: {lua: ["*.foo"]}' }), { 'code.foo', 'real.lua' }))
 -- Per call: false turns it off, a table replaces it.
 assert(vim.deep_equal(search(globs, { sgconfig = false }), { 'real.lua' }))
 assert(vim.deep_equal(search({}, { sgconfig = globs.ast_grep.sgconfig }), { 'code.foo', 'real.lua' }))
